@@ -12,7 +12,8 @@ __global__ void smem_reduce_kernel(const float *in, float *out, int n) {
   sdata[tid] = (idx < n) ? in[idx] : 0.0f;
   __syncthreads();
 
-  // 共享内存内按步长折半归约
+  // 步长折半让参与加法的线程集中在前几个 warp。
+  // 不做加法的 warp 仍要判断条件，并参与每轮的 block 同步。
   for (int stride = blockDim.x / 2; stride > 0; stride >>= 1) {
     if (tid < stride)
       sdata[tid] += sdata[tid + stride];
@@ -32,16 +33,26 @@ int main() {
   cudaMalloc(&d_out, GRID * sizeof(float));
   cudaMemcpy(d_in, h_in.data(), N * sizeof(float), cudaMemcpyHostToDevice);
 
-  // 启动核函数（传入动态共享内存字节数）并计时
+  constexpr int WARMUP = 50, REPEAT = 200;
+  // 先预热，等所有预热任务完成后再计时
+  for (int i = 0; i < WARMUP; ++i) {
+    smem_reduce_kernel<<<GRID, BLOCK, BLOCK * sizeof(float)>>>(d_in, d_out, N);
+  }
+  cudaDeviceSynchronize();
+
+  // 用一对事件计量整批核函数的耗时，换算成单次平均微秒数
   cudaEvent_t st, ed;
   cudaEventCreate(&st);
   cudaEventCreate(&ed);
   cudaEventRecord(st);
-  smem_reduce_kernel<<<GRID, BLOCK, BLOCK * sizeof(float)>>>(d_in, d_out, N);
+  for (int i = 0; i < REPEAT; ++i) {
+    smem_reduce_kernel<<<GRID, BLOCK, BLOCK * sizeof(float)>>>(d_in, d_out, N);
+  }
   cudaEventRecord(ed);
   cudaEventSynchronize(ed);
-  float ms = 0.0f;
-  cudaEventElapsedTime(&ms, st, ed);
+  float total_ms = 0.0f;
+  cudaEventElapsedTime(&total_ms, st, ed);
+  const double avg_us = total_ms * 1000.0 / REPEAT;
 
   // 拷回各 Block 局部和并在 CPU 端汇总校验
   cudaMemcpy(h_partial.data(), d_out, GRID * sizeof(float),
@@ -49,9 +60,10 @@ int main() {
   double gpu_sum = 0.0;
   for (float v : h_partial)
     gpu_sum += v;
-  printf("N=%d, Grid=%d, Block=%d\n", N, GRID, BLOCK);
-  printf("CPU_ref=%.1f, GPU_sum=%.1f, diff=%.1e, time=%.3f ms\n", (double)N,
-         gpu_sum, fabs(gpu_sum - (double)N), ms);
+  printf("N=%d, Grid=%d, Block=%d, Warmup=%d, Repeat=%d\n", N, GRID, BLOCK,
+         WARMUP, REPEAT);
+  printf("CPU_ref=%.1f, GPU_sum=%.1f, diff=%.1e, avg_time=%.3f us\n", (double)N,
+         gpu_sum, fabs(gpu_sum - (double)N), avg_us);
   cudaEventDestroy(st);
   cudaEventDestroy(ed);
   cudaFree(d_in);
