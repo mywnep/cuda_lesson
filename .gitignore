@@ -1,0 +1,23 @@
+# 本地编辑器配置
+.vscode/
+.clangd
+
+# 各级构建目录和 CUDA 编译产物
+build/
+*.o
+*.out
+*.ptx
+*.cubin
+*.fatbin
+
+# Nsight 性能分析报告
+*.ncu-repz
+*.nsys-rep
+
+# 现有的无后缀可执行文件
+/hello
+/vecadd
+/course2/smem_reduce_incre
+/course2/smem_reduce_lab
+/course2/smem_reduce_seq_shuffle
+/course2/softmax/softmax_naive
